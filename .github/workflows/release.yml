@@ -43,7 +43,7 @@ name: Release
 #                                     release's garble seed is derived; keep a copy where the
 #                                     team keeps the Apple keys, as decoding a crash needs it
 #                                     (the CLI README, "Obfuscation and decoding a crash")
-#   HOMEBREW_TAP_TOKEN                token with contents: write on strongly-ai/homebrew-tap
+#   HOMEBREW_TAP_DEPLOY_KEY           private half of a write deploy key on strongly-ai/homebrew-tap
 #   CLI_SOURCE_DEPLOY_KEY             private half of the read-only SSH deploy key of
 #                                     strongly-ai/strongly-ai-cli ("strongly-cli-releases build")
 #
@@ -94,7 +94,7 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           GARBLE_SEED_KEY: ${{ secrets.GARBLE_SEED_KEY }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           CLI_SOURCE_DEPLOY_KEY: ${{ secrets.CLI_SOURCE_DEPLOY_KEY }}
         run: |
           set -euo pipefail
@@ -109,7 +109,7 @@ jobs:
             exit 1
           fi
           MISSING=""
-          for name in APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID GARBLE_SEED_KEY HOMEBREW_TAP_TOKEN CLI_SOURCE_DEPLOY_KEY; do
+          for name in APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID GARBLE_SEED_KEY HOMEBREW_TAP_DEPLOY_KEY CLI_SOURCE_DEPLOY_KEY; do
             if [ -z "${!name}" ]; then
               MISSING="$MISSING $name"
             fi
@@ -207,7 +207,7 @@ jobs:
           # (the release block names strongly-ai/strongly-cli-releases).
           GITHUB_TOKEN: ${{ github.token }}
           # Write access to strongly-ai/homebrew-tap (the homebrew_casks block).
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
 
       # Build provenance (SLSA) for every published archive and checksums.txt:
       # `gh attestation verify <archive> --repo strongly-ai/strongly-cli-releases`.
