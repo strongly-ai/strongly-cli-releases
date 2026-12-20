@@ -1,0 +1,224 @@
+name: Release
+
+# Builds and publishes one release of the Strongly CLI. This repository is
+# public and holds binaries only; the CLI's source stays in the private
+# repository strongly-ai/strongly-ai-cli. The build runs here, not there,
+# because GitHub makes build provenance attestations for private repositories
+# only on Enterprise Cloud: here every release is attested.
+#
+# Pushing a v* tag in strongly-ai/strongly-ai-cli sends a repository_dispatch
+# of type `release` with that tag (its release.yml). A maintainer can also run
+# this workflow by hand (workflow_dispatch, input `tag`). Both run on main, so
+# the cosign certificate names
+#   https://github.com/strongly-ai/strongly-cli-releases/.github/workflows/release.yml@refs/heads/main
+# which is the identity the README and install.sh verify.
+#
+# The job checks out the source at that tag into ./src with a read-only deploy
+# key, builds it with GoReleaser (src/.goreleaser.yaml), signs and notarizes
+# the macOS binaries, publishes the macOS and Linux archives to this
+# repository's releases and the cask to strongly-ai/homebrew-tap, then attests
+# the build provenance of every archive and checksums.txt. The source is never
+# printed, uploaded as an artifact, or published.
+#
+# It runs on macOS because the macOS binaries are signed with codesign and
+# notarized with notarytool (src/.github/scripts/macos-sign-notarize.sh, the
+# darwin build's post hook), the same tools and Apple secrets as the Strongly
+# Computer release (strongly-ai-bridge). Linux and Windows cross-compile there
+# with CGO_ENABLED=0.
+#
+# There is no unsigned release: a missing secret, an identity that is not team
+# S4UBQ6K2XQ's Developer ID Application, or a notarization Apple does not
+# accept fails the run before anything is published.
+#
+# Only repository_dispatch and workflow_dispatch start it: this repository is
+# public and the job holds the signing secrets, so no pull_request trigger.
+#
+# Required repo secrets:
+#   APPLE_DEVELOPER_ID_P12_BASE64     base64 of the Developer ID Application .p12 (team S4UBQ6K2XQ)
+#   APPLE_DEVELOPER_ID_P12_PASSWORD   that .p12's export passphrase
+#   APPLE_NOTARY_KEY_P8_BASE64        base64 of the App Store Connect API key .p8 (team S4UBQ6K2XQ)
+#   APPLE_NOTARY_KEY_ID               that key's ID
+#   APPLE_NOTARY_ISSUER_ID            that key's issuer ID
+#   GARBLE_SEED_KEY                   random key (e.g. `openssl rand -base64 32`) from which each
+#                                     release's garble seed is derived; keep a copy where the
+#                                     team keeps the Apple keys, as decoding a crash needs it
+#                                     (the CLI README, "Obfuscation and decoding a crash")
+#   HOMEBREW_TAP_TOKEN                token with contents: write on strongly-ai/homebrew-tap
+#   CLI_SOURCE_DEPLOY_KEY             private half of the read-only SSH deploy key of
+#                                     strongly-ai/strongly-ai-cli ("strongly-cli-releases build")
+#
+# The release itself is published with this repository's own github.token
+# (contents: write below).
+#
+# The binaries are built with garble (src/.github/scripts/garble.sh): names and
+# string literals are obfuscated. Each release's seed is
+# base64(HMAC-SHA256(GARBLE_SEED_KEY, tag)) without padding, so it differs per
+# release, is never stored, and can be derived again to decode a crash.
+
+on:
+  repository_dispatch:
+    types: [ release ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The strongly-ai/strongly-ai-cli tag to release (e.g. v1.2.3)'
+        required: true
+        type: string
+
+permissions:
+  # Publishing the release in this repository (GoReleaser, github.token).
+  contents: write
+  # Keyless cosign signing of checksums.txt and the provenance attestations:
+  # GitHub's OIDC token is exchanged for a short-lived Sigstore certificate
+  # naming this workflow.
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.event.client_payload.tag || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  goreleaser:
+    runs-on: macos-15
+    steps:
+      # The tag comes from the dispatch, so it is checked before anything uses
+      # it; every secret is checked before the source is checked out.
+      - name: Check the tag, the branch and the release secrets
+        id: release
+        env:
+          TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          GARBLE_SEED_KEY: ${{ secrets.GARBLE_SEED_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          CLI_SOURCE_DEPLOY_KEY: ${{ secrets.CLI_SOURCE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::The tag to release must look like v1.2.3 or v1.2.3-rc.1; got '$TAG'."
+            exit 1
+          fi
+          # The cosign certificate names the workflow's ref, and the README and
+          # install.sh verify refs/heads/main.
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::A release runs from main only (this run is on $GITHUB_REF): the signature's identity is release.yml@refs/heads/main."
+            exit 1
+          fi
+          MISSING=""
+          for name in APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID GARBLE_SEED_KEY HOMEBREW_TAP_TOKEN CLI_SOURCE_DEPLOY_KEY; do
+            if [ -z "${!name}" ]; then
+              MISSING="$MISSING $name"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::A release needs the Apple signing and notarization secrets, the garble seed key, the tap token and the source deploy key. Missing repo secrets:$MISSING"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG"
+
+      # Every action is pinned to a full commit SHA (the tag in the comment).
+      # The private source at the tag, with the read-only deploy key, which is
+      # not kept in src's git config after the checkout.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: strongly-ai/strongly-ai-cli
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          ssh-key: ${{ secrets.CLI_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: src
+      # The Go version is go.mod's: a garble release supports one Go minor
+      # version, so Go and garble move together.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      # garble v0.15.0 supports Go 1.25 (go.mod's). Bump it with go.mod's Go
+      # version: v0.16.0 is Go 1.26, v0.17.0 Go 1.26, v0.18.0 Go 1.27.
+      - name: Install garble
+        run: go install mvdan.cc/garble@v0.15.0
+      # cosign for the signs block of .goreleaser.yaml.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # syft for the sboms block of .goreleaser.yaml.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      - name: Set up the Developer ID identity and the notary key
+        env:
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 7200 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application: .*\(S4UBQ6K2XQ\)/{print $2; exit}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::APPLE_DEVELOPER_ID_P12_BASE64 holds no valid Developer ID Application identity of team S4UBQ6K2XQ."
+            exit 1
+          fi
+          echo "Signing with: $IDENTITY"
+
+          ( umask 077; echo "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary.p8" )
+          {
+            echo "MACOS_SIGN_IDENTITY=$IDENTITY"
+            echo "MACOS_KEYCHAIN=$KEYCHAIN"
+            echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8"
+          } >> "$GITHUB_ENV"
+
+      # This release's garble seed (src/.github/scripts/garble.sh reads it),
+      # from the checked tag, not this run's ref (which is main). The CLI
+      # README's "Obfuscation and decoding a crash" derives the same seed.
+      - name: Derive the garble seed
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          GARBLE_SEED_KEY: ${{ secrets.GARBLE_SEED_KEY }}
+        run: |
+          set -euo pipefail
+          SEED="$(printf '%s' "$TAG" | openssl dgst -sha256 -hmac "$GARBLE_SEED_KEY" -binary | base64 | tr -d '=')"
+          echo "::add-mask::$SEED"
+          echo "GARBLE_SEED=$SEED" >> "$GITHUB_ENV"
+
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+        with:
+          version: '~> v2'
+          args: release --clean
+          workdir: src
+        env:
+          # The release is the checked tag, even when another tag points at
+          # the same commit.
+          GORELEASER_CURRENT_TAG: ${{ steps.release.outputs.tag }}
+          # Read by the darwin build's post hook (macos-sign-notarize.sh).
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          # GoReleaser publishes the release with this repository's own token
+          # (the release block names strongly-ai/strongly-cli-releases).
+          GITHUB_TOKEN: ${{ github.token }}
+          # Write access to strongly-ai/homebrew-tap (the homebrew_casks block).
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      # Build provenance (SLSA) for every published archive and checksums.txt:
+      # `gh attestation verify <archive> --repo strongly-ai/strongly-cli-releases`.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            src/dist/*.tar.gz
+            src/dist/checksums.txt
+
+      - name: Remove the signing keychain and the notary key
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/notary.p8" ]; then rm "$RUNNER_TEMP/notary.p8"; fi
+          if [ -f "$RUNNER_TEMP/release.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/release.keychain-db"; fi
