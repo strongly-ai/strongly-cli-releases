@@ -54,7 +54,7 @@ jobs:
       - name: The largest package, one function at a time
         env: { GOOS: darwin, GOARCH: arm64, CGO_ENABLED: '0', GOTRACEBACK: crash }
         run: |
-          set -u
+          set +e -u
           LOG="$RUNNER_TEMP/build.log"
           START=$(date +%s)
           garble -literals -seed="$GARBLE_SEED" build -trimpath -gcflags="-c=1 -d=ssa/all/time=1" "$PKG" > "$LOG" 2>&1 &
