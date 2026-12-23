@@ -80,7 +80,9 @@ concurrency:
 
 jobs:
   goreleaser:
-    runs-on: macos-15
+    # The Intel runner has 14 GB of memory; macos-15 has 7, and garble's arm64
+    # compile of the largest package was killed there. It builds and signs both.
+    runs-on: macos-15-intel
     steps:
       # The tag comes from the dispatch, so it is checked before anything uses
       # it; every secret is checked before the source is checked out.
@@ -195,7 +197,7 @@ jobs:
         with:
           version: '~> v2'
           # One build at a time: garble's compile of the largest package takes
-          # most of this runner's 7 GB, and three at once were killed.
+          # more than 7 GB on arm64.
           args: release --clean --parallelism 1
           workdir: src
         env:
