@@ -80,9 +80,7 @@ concurrency:
 
 jobs:
   goreleaser:
-    # The Intel runner has 14 GB of memory; macos-15 has 7, and garble's arm64
-    # compile of the largest package was killed there. It builds and signs both.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       # The tag comes from the dispatch, so it is checked before anything uses
       # it; every secret is checked before the source is checked out.
@@ -140,10 +138,10 @@ jobs:
         with:
           go-version-file: src/go.mod
           cache-dependency-path: src/go.sum
-      # garble v0.15.0 supports Go 1.25 (go.mod's). Bump it with go.mod's Go
-      # version: v0.16.0 is Go 1.26, v0.17.0 Go 1.26, v0.18.0 Go 1.27.
+      # garble v0.18.0 supports Go 1.27 (go.mod's). Bump it with go.mod's Go
+      # version, here and in the source repository's CI (its release-build job).
       - name: Install garble
-        run: go install mvdan.cc/garble@v0.15.0
+        run: go install mvdan.cc/garble@v0.18.0
       # cosign for the signs block of .goreleaser.yaml.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # syft for the sboms block of .goreleaser.yaml.
@@ -196,9 +194,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           version: '~> v2'
-          # One build at a time: garble's compile of the largest package takes
-          # more than 7 GB on arm64.
-          args: release --clean --parallelism 1
+          args: release --clean
           workdir: src
         env:
           # The release is the checked tag, even when another tag points at
